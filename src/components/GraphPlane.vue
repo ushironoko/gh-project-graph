@@ -14,7 +14,7 @@ import type { DrawnEdge } from "./EdgeLayer.vue";
 import EdgeLayer from "./EdgeLayer.vue";
 import GraphCard from "./GraphCard.vue";
 
-const { nodes, edges, layout, pxPerDay, query, entries, fitKey } = defineProps<{
+const { nodes, edges, layout, pxPerDay, query, entries, fitKey, insets } = defineProps<{
   nodes: GraphNode[];
   edges: GraphEdge[];
   layout: Layout;
@@ -22,12 +22,13 @@ const { nodes, edges, layout, pxPerDay, query, entries, fitKey } = defineProps<{
   query: string;
   entries: ReadonlyMap<string, DetailEntry>;
   fitKey: number;
+  insets: { top: number; left: number; axis: number };
 }>();
 
 const emit = defineEmits<{ loadDetail: [node: GraphNode, force: boolean] }>();
 
 const DAY = 86_400_000;
-const AXIS_HEIGHT = 32;
+const PAD = 24;
 
 const root = ref<HTMLElement | null>(null);
 const { viewport, size, dragging, zoomBy } = useViewport(root);
@@ -130,56 +131,76 @@ const ticks = computed(() => {
 
 const todayX = computed(() => screenX(timeToX(Date.now())));
 
+const contentTop = computed(() => insets.top + insets.axis);
+
 const worldStyle = computed(() => ({
   transform: `translate(${viewport.value.x}px, ${viewport.value.y}px) scale(${viewport.value.k})`,
 }));
 
 const dotStyle = computed(() => {
-  let step = 28 * viewport.value.k;
-  while (step < 14) step *= 2;
+  let step = 24 * viewport.value.k;
+  while (step < 12) step *= 2;
   return {
     backgroundSize: `${step}px ${step}px`,
     backgroundPosition: `${viewport.value.x}px ${viewport.value.y}px`,
+    "--content-top": `${contentTop.value}px`,
+    "--axis-top": `${insets.top}px`,
+    "--axis-height": `${insets.axis}px`,
   };
 });
 
+const area = computed(() => ({
+  x: insets.left,
+  y: contentTop.value,
+  width: Math.max(1, size.value.width - insets.left),
+  height: Math.max(1, size.value.height - contentTop.value),
+}));
+
 const fit = () => {
   if (size.value.width === 0 || layout.positions.size === 0) return;
-  const f = fitBounds(
-    layout.bounds,
-    { width: size.value.width, height: size.value.height - AXIS_HEIGHT },
-    48,
-  );
-  viewport.value = { ...f, y: f.y + AXIS_HEIGHT };
+  const a = area.value;
+  const f = fitBounds(layout.bounds, { width: a.width, height: a.height }, 40);
+  viewport.value = { ...f, x: f.x + a.x, y: f.y + a.y };
+};
+
+const zoomCentered = (factor: number) => {
+  const a = area.value;
+  zoomBy(factor, { x: a.x + a.width / 2, y: a.y + a.height / 2 });
 };
 
 const ensureVisible = (id: string) => {
   const r = rects.value.get(id);
   if (!r) return;
+  const expanded = id === selectedId.value;
   const v = viewport.value;
+  const a = area.value;
   const left = r.x * v.k + v.x;
   const top = r.y * v.k + v.y;
-  const right = left + EXPANDED_WIDTH * v.k;
-  const bottom = top + Math.min(EXPANDED_MAX_HEIGHT, 560) * v.k;
-  const pad = 16;
-  const dx =
-    right > size.value.width - pad ? size.value.width - pad - right : left < pad ? pad - left : 0;
-  const dy = bottom > size.value.height - pad ? size.value.height - pad - bottom : 0;
-  const dyTop = top + dy < AXIS_HEIGHT + pad ? AXIS_HEIGHT + pad - top : dy;
-  viewport.value = panBy(v, Math.max(dx, pad - left), dyTop);
+  const right = left + (expanded ? EXPANDED_WIDTH : r.width) * v.k;
+  const bottom = top + (expanded ? EXPANDED_MAX_HEIGHT : r.height) * v.k;
+  const minX = a.x + PAD;
+  const maxX = size.value.width - PAD;
+  const minY = a.y + PAD;
+  const maxY = size.value.height - PAD;
+  const dx = right > maxX ? maxX - right : 0;
+  const dy = bottom > maxY ? maxY - bottom : 0;
+  viewport.value = panBy(v, Math.max(dx, minX - left), Math.max(dy, minY - top));
+};
+
+const placeAt = (r: Rect, k: number) => {
+  const a = area.value;
+  viewport.value = {
+    k,
+    x: a.x + a.width / 2 - (r.x + EXPANDED_WIDTH / 2) * k,
+    y: a.y + PAD - r.y * k,
+  };
 };
 
 const select = (node: GraphNode) => {
   selectedId.value = node.id;
   emit("loadDetail", node, false);
   const r = rects.value.get(node.id);
-  if (r && viewport.value.k < 0.6) {
-    viewport.value = {
-      k: 0.9,
-      x: size.value.width / 2 - (r.x + EXPANDED_WIDTH / 2) * 0.9,
-      y: AXIS_HEIGHT + 48 - r.y * 0.9,
-    };
-  }
+  if (r && viewport.value.k < 0.6) placeAt(r, 0.9);
   void nextTick(() => ensureVisible(node.id));
 };
 
@@ -193,12 +214,7 @@ const jump = (id: string) => {
   const node = byId.value.get(id);
   const r = rects.value.get(id);
   if (!node || !r) return;
-  const k = Math.min(Math.max(viewport.value.k, 0.8), 1.2);
-  viewport.value = {
-    k,
-    x: size.value.width / 2 - (r.x + EXPANDED_WIDTH / 2) * k,
-    y: AXIS_HEIGHT + 48 - r.y * k,
-  };
+  placeAt(r, Math.min(Math.max(viewport.value.k, 0.8), 1.2));
   select(node);
 };
 
@@ -212,16 +228,45 @@ const focusNextMatch = (direction = 1) => {
 
 const onBackgroundClick = (e: MouseEvent) => {
   if (dragging.value) return;
-  if (e.target instanceof Element && e.target.closest(".card, .controls")) return;
+  if (e.target instanceof Element && e.target.closest(".card")) return;
   selectedId.value = null;
 };
 
+const PAN_STEP = 96;
+
+const arrowPan: Record<string, [number, number]> = {
+  ArrowLeft: [1, 0],
+  ArrowRight: [-1, 0],
+  ArrowUp: [0, 1],
+  ArrowDown: [0, -1],
+};
+
 const onKey = (e: KeyboardEvent) => {
-  if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select")) return;
-  if (e.key === "Escape") selectedId.value = null;
-  else if (e.key === "f") fit();
-  else if (e.key === "+" || e.key === "=") zoomBy(1.25);
-  else if (e.key === "-") zoomBy(0.8);
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const target = e.target instanceof HTMLElement ? e.target : null;
+  if (target?.closest("input, textarea, select, [popover]")) return;
+  const pan = arrowPan[e.key];
+  if (pan) {
+    if (target && target !== document.body && !root.value?.contains(target)) return;
+    e.preventDefault();
+    const step = e.shiftKey ? PAN_STEP * 4 : PAN_STEP;
+    viewport.value = panBy(viewport.value, pan[0] * step, pan[1] * step);
+  } else if (e.key === "Escape") selectedId.value = null;
+  else if (e.key === "f" || e.key === "F") fit();
+  else if (e.key === "+" || e.key === "=") zoomCentered(1.25);
+  else if (e.key === "-") zoomCentered(0.8);
+};
+
+const onFocusIn = (e: FocusEvent) => {
+  if (!(e.target instanceof Element) || !e.target.matches(":focus-visible")) return;
+  const card = e.target.closest<HTMLElement>("[data-node-id]");
+  const id = card?.dataset.nodeId;
+  if (id) ensureVisible(id);
+};
+
+const keepUnscrolled = () => {
+  const el = root.value;
+  if (el && (el.scrollLeft !== 0 || el.scrollTop !== 0)) el.scrollTo(0, 0);
 };
 
 watch(
@@ -240,8 +285,19 @@ watch(
   (next, prev) => {
     if (!prev || prev === next) return;
     const v = viewport.value;
-    const centerWorld = (size.value.width / 2 - v.x) / v.k;
-    viewport.value = { ...v, x: size.value.width / 2 - centerWorld * (next / prev) * v.k };
+    const a = area.value;
+    const anchor = a.x + a.width / 2;
+    const centerWorld = (anchor - v.x) / v.k;
+    viewport.value = { ...v, x: anchor - centerWorld * (next / prev) * v.k };
+  },
+);
+
+watch(
+  () => insets.left,
+  (next, prev) => {
+    if (prev === undefined || next === prev) return;
+    viewport.value = panBy(viewport.value, (next - prev) / 2, 0);
+    if (selectedId.value) ensureVisible(selectedId.value);
   },
 );
 
@@ -262,13 +318,19 @@ watch(
 onMounted(() => window.addEventListener("keydown", onKey));
 onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
-const zoomPercent = computed(() => `${Math.round(viewport.value.k * 100)}%`);
 const onHover = (id: string, over: boolean) => {
   if (over && !dragging.value) hoveredId.value = id;
   else if (!over && hoveredId.value === id) hoveredId.value = null;
 };
 
-defineExpose({ fit, focusNextMatch, matchCount: computed(() => matches.value?.length ?? null) });
+defineExpose({
+  fit,
+  zoomBy: zoomCentered,
+  focusNextMatch,
+  zoom: computed(() => viewport.value.k),
+  matchCount: computed(() => matches.value?.length ?? null),
+  matchIndex: computed(() => (matchCursor.value >= 0 ? matchCursor.value : null)),
+});
 </script>
 
 <template>
@@ -277,11 +339,14 @@ defineExpose({ fit, focusNextMatch, matchCount: computed(() => matches.value?.le
     class="plane"
     :class="{ dragging }"
     :style="dotStyle"
-    aria-label="Issue と PR の関係グラフ。ドラッグで移動、Ctrl+ホイールで拡大縮小、Escで詳細を閉じる"
+    aria-label="Issue と PR の関係グラフ。ドラッグか矢印キーで移動、⌘ + スクロールで拡大縮小、Esc で詳細を閉じる"
+    aria-roledescription="グラフ"
     role="application"
     tabindex="-1"
     @click="onBackgroundClick"
+    @focusin="onFocusIn"
     @keydown.esc="selectedId = null"
+    @scroll="keepUnscrolled"
   >
     <svg aria-hidden="true" class="grid">
       <line
@@ -289,12 +354,11 @@ defineExpose({ fit, focusNextMatch, matchCount: computed(() => matches.value?.le
         :key="t.t"
         :x1="t.x"
         :x2="t.x"
-        :y1="AXIS_HEIGHT"
+        :y1="insets.top"
         y2="100%"
         :class="{ major: t.major }"
       />
-      <line class="today" :x1="todayX" :x2="todayX" :y1="AXIS_HEIGHT" y2="100%" />
-      <circle class="today-pin" :cx="todayX" :cy="AXIS_HEIGHT" r="3" />
+      <line class="today" :x1="todayX" :x2="todayX" :y1="insets.top" y2="100%" />
     </svg>
 
     <div class="world" :style="worldStyle">
@@ -318,40 +382,27 @@ defineExpose({ fit, focusNextMatch, matchCount: computed(() => matches.value?.le
       />
     </div>
 
+    <div aria-hidden="true" class="edge" />
+
     <div aria-hidden="true" class="axis">
       <span
         v-for="t in ticks"
         :key="t.t"
         class="tick"
-        :class="{ major: t.major }"
+        :class="{ major: t.major, covered: Math.abs(t.x - todayX) < 44 }"
         :style="{ transform: `translateX(${t.x}px)` }"
       >{{ t.label }}</span>
-      <span class="tick today-label" :style="{ transform: `translateX(${todayX}px)` }">今日</span>
-    </div>
-
-    <div class="controls" @pointerdown.stop>
-      <button type="button" aria-label="縮小" title="縮小" @click="zoomBy(0.8)">
-        <svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16"><path d="M3.5 8h9" /></svg>
-      </button>
-      <span class="zoom">{{ zoomPercent }}</span>
-      <button type="button" aria-label="拡大" title="拡大" @click="zoomBy(1.25)">
-        <svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16"><path
-            d="M3.5 8h9M8 3.5v9"
-          /></svg>
-      </button>
-      <span aria-hidden="true" class="sep" />
-      <button type="button" class="fit" @click="fit">全体<kbd>F</kbd></button>
+      <span class="now" :style="{ transform: `translateX(${todayX}px)` }"><span>今日</span></span>
     </div>
   </div>
 </template>
 
 <style scoped>
 .plane {
-  position: relative;
-  flex: 1;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   overflow: hidden;
-  background-color: var(--bg);
+  background-color: var(--plane);
   background-image: radial-gradient(circle at 1px 1px, var(--dot) 1px, transparent 1.2px);
   cursor: grab;
   touch-action: none;
@@ -372,18 +423,15 @@ defineExpose({ fit, focusNextMatch, matchCount: computed(() => matches.value?.le
   pointer-events: none;
 }
 .grid line {
-  stroke: var(--line);
+  stroke: var(--separator);
   stroke-width: 1;
 }
 .grid line.major {
-  stroke: var(--line-strong);
+  stroke: var(--separator-strong);
 }
 .grid line.today {
-  stroke: var(--accent);
-  stroke-dasharray: 4 4;
-}
-.today-pin {
-  fill: var(--accent);
+  stroke: var(--now);
+  stroke-width: 1.5;
 }
 .world {
   position: absolute;
@@ -392,100 +440,88 @@ defineExpose({ fit, focusNextMatch, matchCount: computed(() => matches.value?.le
   transform-origin: 0 0;
   will-change: transform;
 }
-.axis {
+.edge {
   position: absolute;
   inset: 0 0 auto;
-  height: 32px;
-  border-bottom: 1px solid var(--line);
-  background: var(--chrome);
+  height: calc(var(--content-top) + 20px);
+  background: linear-gradient(
+    to bottom,
+    var(--plane) 0,
+    color-mix(in srgb, var(--plane) 92%, transparent) calc(100% - 28px),
+    transparent
+  );
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+  pointer-events: none;
+  z-index: 25;
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .edge {
+    height: var(--content-top);
+    background: var(--plane);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    mask-image: none;
+    box-shadow: 0 1px 0 var(--separator);
+  }
+}
+.axis {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: var(--axis-top);
+  height: var(--axis-height);
   overflow: hidden;
   pointer-events: none;
-  z-index: 30;
+  z-index: 26;
 }
 .tick {
   position: absolute;
   left: 0;
   top: 0;
-  padding: 0 8px;
-  border-left: 1px solid var(--line-strong);
-  font: 12px/32px var(--font-mono);
-  color: var(--muted);
+  height: 100%;
+  padding: 0 6px;
+  border-left: 1px solid var(--separator-strong);
+  color: var(--label-2);
+  font-size: 11px;
+  line-height: var(--axis-height);
   white-space: nowrap;
 }
 .tick.major {
-  color: var(--text);
-  font-weight: 500;
+  color: var(--label);
+  font-weight: 600;
 }
-.today-label {
-  border-left-color: var(--accent);
-  color: var(--accent);
-  font-family: var(--font-ui);
-  font-weight: 500;
-  background: var(--chrome);
+.tick.covered {
+  visibility: hidden;
 }
-.controls {
+.now {
   position: absolute;
-  right: 16px;
-  bottom: 16px;
+  left: 0;
+  top: 0;
+  height: 100%;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--chrome);
-  box-shadow: var(--float-shadow);
-  z-index: 30;
-  cursor: default;
 }
-.controls button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-width: 28px;
-  height: 28px;
+.now::after {
+  content: "";
+  position: absolute;
+  left: -0.75px;
+  top: 50%;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--now);
+}
+.now span {
+  position: relative;
+  z-index: 1;
   padding: 0 8px;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  color: var(--text-2);
-  font-size: 12px;
-  cursor: pointer;
-  transition:
-    background-color var(--fast) var(--ease),
-    transform var(--fast) var(--ease);
-}
-.controls button:hover {
-  background: var(--raised);
-  color: var(--text);
-}
-.controls button:active {
-  transform: scale(0.97);
-}
-.controls svg {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-}
-.sep {
-  width: 1px;
-  height: 16px;
-  background: var(--line);
-}
-kbd {
-  min-width: 16px;
-  padding: 0 4px;
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  font: 11px/16px var(--font-mono);
-  color: var(--muted);
-}
-.zoom {
-  min-width: 44px;
-  text-align: center;
-  font: 12px var(--font-mono);
-  color: var(--muted);
+  border-radius: 9px;
+  background: var(--now-fill);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  transform: translateX(-50%);
 }
 </style>
