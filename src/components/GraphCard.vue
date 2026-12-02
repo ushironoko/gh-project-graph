@@ -79,7 +79,7 @@ const label = computed(() => {
         </header>
         <h3 class="title" :class="{ wrap: expanded }">{{ node.title }}</h3>
         <footer v-if="lod === 'near' && !expanded" class="foot">
-          <span v-if="!node.inProject" class="ext">Project外</span>
+          <span v-if="!node.inProject" class="ext">Project 外</span>
           <span v-else-if="node.status" class="status">
             <i :style="{ background: projectColor(node.status.color) }" />{{ node.status.name }}
           </span>
@@ -109,22 +109,23 @@ const label = computed(() => {
   top: 0;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--line);
   border-radius: 2px 12px 12px 12px;
   background: var(--card);
-  box-shadow: var(--card-shadow);
+  box-shadow:
+    0 0 0 1px var(--separator),
+    var(--card-shadow);
   transition:
     opacity var(--fast) var(--ease),
-    border-color var(--fast) var(--ease);
+    box-shadow var(--fast) var(--ease);
   contain: layout style;
 }
 .pin {
   position: absolute;
-  left: -1px;
+  left: 0;
   top: -12px;
   width: 1px;
   height: 12px;
-  background: var(--muted);
+  background: var(--label-3);
   pointer-events: none;
 }
 .pin::before {
@@ -138,12 +139,10 @@ const label = computed(() => {
   background: inherit;
 }
 .card.external {
-  border-style: dashed;
-  border-color: var(--line-strong);
-  background: var(--bg);
-}
-.card.external .pin {
-  background: var(--line-strong);
+  background: var(--card-external);
+  box-shadow: none;
+  outline: 1px dashed var(--control-border);
+  outline-offset: -1px;
 }
 .card.dimmed {
   opacity: 0.32;
@@ -152,12 +151,16 @@ const label = computed(() => {
   opacity: 0.2;
 }
 .card:hover:not(.expanded) {
-  border-color: var(--line-strong);
+  box-shadow:
+    0 0 0 1px var(--separator-strong),
+    0 4px 12px var(--shadow-soft);
 }
 .card.expanded {
   z-index: 20;
-  border-color: var(--accent);
-  box-shadow: var(--float-shadow);
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--accent),
+    var(--lift-shadow);
 }
 .card.expanded .pin {
   background: var(--accent);
@@ -170,22 +173,23 @@ const label = computed(() => {
   min-height: 98px;
   padding: 12px;
   cursor: pointer;
-  border-radius: 2px 12px 12px 12px;
-  outline-offset: -2px;
+  border-radius: inherit;
+  outline-offset: -3px;
 }
 .expanded .face {
   min-height: 0;
-  padding-bottom: 8px;
+  padding: 14px 16px 12px;
+  gap: 6px;
 }
 .head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   height: 16px;
+  color: var(--label-2);
   font-size: 12px;
   line-height: 16px;
-  color: var(--muted);
 }
 .ref {
   display: flex;
@@ -199,18 +203,17 @@ const label = computed(() => {
   text-overflow: ellipsis;
 }
 .num {
-  font-family: var(--font-mono);
-  color: var(--text-2);
+  color: var(--label);
+  font-weight: 500;
 }
 .date {
   margin-left: auto;
   flex: none;
-  font-family: var(--font-mono);
 }
 .title {
   margin: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 18px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -220,8 +223,8 @@ const label = computed(() => {
 }
 .title.wrap {
   -webkit-line-clamp: unset;
-  font-size: 15px;
-  line-height: 22px;
+  font-size: 17px;
+  line-height: 24px;
 }
 .foot {
   display: flex;
@@ -230,16 +233,15 @@ const label = computed(() => {
   margin-top: auto;
   min-width: 0;
   height: 16px;
+  color: var(--label-2);
   font-size: 12px;
   line-height: 16px;
-  color: var(--muted);
 }
 .status {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex: none;
-  color: var(--text-2);
 }
 .status i {
   width: 8px;
@@ -250,14 +252,19 @@ const label = computed(() => {
   flex: none;
 }
 .branch {
+  min-width: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--fill);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
+  font-size: 11px;
 }
 .lod-mid .title {
-  font-size: 16px;
-  line-height: 20px;
+  font-size: 17px;
+  line-height: 22px;
   -webkit-line-clamp: 3;
 }
 .lod-mid .head {
@@ -270,10 +277,9 @@ const label = computed(() => {
   margin: auto 0;
 }
 .far-number {
-  font-family: var(--font-mono);
-  font-weight: 500;
+  font-weight: 600;
   font-size: 40px;
   line-height: 48px;
-  color: var(--text);
+  color: var(--label);
 }
 </style>

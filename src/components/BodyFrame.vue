@@ -8,23 +8,21 @@ const height = ref(80);
 const textColor = shallowRef("CanvasText");
 
 onBeforeMount(() => {
-  const style = window.getComputedStyle(window.document.documentElement);
-  const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
-  textColor.value = read("--text", "CanvasText");
+  textColor.value = window.getComputedStyle(window.document.body).color || "CanvasText";
 });
 
 const css = (text: string) => `
 :root { color-scheme: light dark; --fg: ${text}; }
 html, body { margin: 0; background: transparent; }
 html { overflow: hidden; }
-body { font: 13px/1.6 ui-sans-serif, system-ui, -apple-system, "Hiragino Sans", sans-serif; color: var(--fg); overflow-wrap: anywhere; display: flow-root; }
+body { font: 13px/1.65 system-ui, -apple-system, "Hiragino Sans", sans-serif; color: var(--fg); overflow-wrap: anywhere; display: flow-root; }
 body > :first-child { margin-top: 0; }
 body > :last-child { margin-bottom: 0; }
 a { color: inherit; text-decoration-color: color-mix(in srgb, var(--fg) 40%, transparent); text-underline-offset: 3px; }
 b, strong { font-weight: 600; }
 img, video { max-width: 100%; height: auto; }
 pre { overflow: auto; padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--fg) 6%, transparent); font-size: 12px; }
-code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
 :not(pre) > code { padding: 1px 4px; border-radius: 4px; background: color-mix(in srgb, var(--fg) 8%, transparent); }
 blockquote { margin: 0; padding-left: 10px; border-left: 3px solid color-mix(in srgb, var(--fg) 20%, transparent); color: color-mix(in srgb, var(--fg) 70%, transparent); }
 table { border-collapse: collapse; } td, th { border: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); padding: 3px 6px; }

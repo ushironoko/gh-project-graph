@@ -1,379 +1,457 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import type { ProjectState } from "../composables/useProject.ts";
-import { edgeKinds, type EdgeKind, type Graph } from "../model/types.ts";
-import { MAX_PX_PER_DAY, MIN_PX_PER_DAY } from "../layout/layout.ts";
-import { edgeLabels, safeHref } from "../ui/labels.ts";
+import { computed, ref, useId, watch } from "vue";
+import { safeHref } from "../ui/labels.ts";
+import ProjectForm from "./ProjectForm.vue";
+import SymbolIcon from "./SymbolIcon.vue";
 
-const { state, visible, kinds, kindCounts, matchCount } = defineProps<{
-  state: ProjectState;
-  visible: Graph;
-  kinds: ReadonlySet<EdgeKind>;
-  kindCounts: Record<EdgeKind, number>;
+const {
+  title,
+  url,
+  refText,
+  sidebarOpen,
+  sidebarBeside,
+  zoom,
+  matchCount,
+  matchIndex,
+  inputError,
+} = defineProps<{
+  title: string;
+  url: string;
+  refText: string;
+  sidebarOpen: boolean;
+  sidebarBeside: boolean;
+  zoom: number;
   matchCount: number | null;
+  matchIndex: number | null;
+  inputError: string | null;
 }>();
 
 const emit = defineEmits<{
   submit: [];
-  toggleKind: [kind: EdgeKind];
+  showSidebar: [];
+  zoomBy: [factor: number];
+  fit: [];
   nextMatch: [direction: number];
 }>();
 
 const input = defineModel<string>("input", { required: true });
 const query = defineModel<string>("query", { required: true });
-const showClosed = defineModel<boolean>("showClosed", { required: true });
-const showExternal = defineModel<boolean>("showExternal", { required: true });
-const hideIsolated = defineModel<boolean>("hideIsolated", { required: true });
-const pxPerDay = defineModel<number>("pxPerDay", { required: true });
 
-const MIN_PX = MIN_PX_PER_DAY;
-const MAX_PX = MAX_PX_PER_DAY;
-const slider = computed({
-  get: () => Math.round((Math.log(pxPerDay.value / MIN_PX) / Math.log(MAX_PX / MIN_PX)) * 1000),
-  set: (v: number) => {
-    pxPerDay.value = Math.round(MIN_PX * (MAX_PX / MIN_PX) ** (v / 1000) * 100) / 100;
+const popoverId = useId();
+const titleButton = ref<HTMLButtonElement | null>(null);
+const popover = ref<HTMLElement | null>(null);
+const form = ref<InstanceType<typeof ProjectForm> | null>(null);
+const search = ref<HTMLInputElement | null>(null);
+
+const zoomLabel = computed(() => `${Math.round(zoom * 100)}%`);
+
+const matchLabel = computed(() => {
+  if (matchCount === null) return "";
+  if (matchCount === 0) return "一致なし";
+  return matchIndex === null ? `${matchCount} 件` : `${matchIndex + 1} / ${matchCount}`;
+});
+
+const POPOVER_MARGIN = 12;
+
+const onBeforeToggle = (e: Event) => {
+  if (!(e instanceof ToggleEvent) || e.newState !== "open") return;
+  const r = titleButton.value?.getBoundingClientRect();
+  const el = popover.value;
+  if (!r || !el) return;
+  const width = Math.min(360, window.innerWidth - 2 * POPOVER_MARGIN);
+  const left = Math.min(r.left, window.innerWidth - width - POPOVER_MARGIN);
+  el.style.width = `${width}px`;
+  el.style.left = `${Math.round(Math.max(POPOVER_MARGIN, left))}px`;
+  el.style.top = `${Math.round(r.bottom + 8)}px`;
+};
+
+watch(
+  () => [sidebarOpen, sidebarBeside],
+  () => {
+    if (popover.value?.matches(":popover-open")) popover.value.hidePopover();
   },
-});
-
-const counts = computed(() => {
-  const nodes = visible.nodes;
-  return {
-    issues: nodes.filter((n) => n.kind === "issue" && n.inProject).length,
-    prs: nodes.filter((n) => n.kind === "pr" && n.inProject).length,
-    drafts: nodes.filter((n) => n.kind === "draft").length,
-    external: nodes.filter((n) => !n.inProject).length,
-    edges: visible.edges.length,
-  };
-});
-
-const progress = computed(() =>
-  state.status === "loading" && state.total > 0 ? state.loaded / state.total : null,
 );
 
-const pxLabel = computed(() =>
-  pxPerDay.value >= 10
-    ? `${Math.round(pxPerDay.value)}px/日`
-    : `${Math.round(pxPerDay.value * 7 * 10) / 10}px/週`,
-);
+const onToggle = (e: Event) => {
+  if (e instanceof ToggleEvent && e.newState === "open") form.value?.focus();
+};
+
+const clearSearch = () => {
+  query.value = "";
+  search.value?.focus();
+};
+
+const onSearchEscape = (e: KeyboardEvent) => {
+  if (!query.value) return;
+  e.preventDefault();
+  e.stopPropagation();
+  clearSearch();
+};
+
+defineExpose({ focusSearch: () => search.value?.select() });
 </script>
 
 <template>
-  <header class="toolbar">
-    <div class="row primary">
-      <div class="brand">
-        <svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16">
-          <path d="M1.5 12.5 5.5 6l4 3.5 5-6.5" />
-          <circle cx="5.5" cy="6" r="1.75" />
-          <circle cx="9.5" cy="9.5" r="1.75" />
-        </svg>
-        <span>Project Graph</span>
-      </div>
-      <form class="load" @submit.prevent="emit('submit')">
-        <input
-          v-model="input"
-          aria-label="GitHub Project"
-          autocomplete="off"
-          placeholder="Project の URL か OWNER/番号"
-          spellcheck="false"
-          type="text"
-        />
-        <button type="submit" :disabled="state.status === 'loading'">
-          {{ state.status === "loading" ? "読み込み中" : "読み込む" }}
-        </button>
-      </form>
-      <template v-if="state.status === 'ready'">
-        <a
-          class="project-link"
-          :href="safeHref(state.url)"
-          rel="noopener noreferrer"
-          target="_blank"
-        >{{
-          state.title
-        }}</a>
-        <dl class="counts">
-          <div><dt>Issue</dt><dd>{{ counts.issues }}</dd></div>
-          <div><dt>PR</dt><dd>{{ counts.prs }}</dd></div>
-          <div v-if="counts.drafts"><dt>Draft</dt><dd>{{ counts.drafts }}</dd></div>
-          <div v-if="counts.external"><dt>Project外</dt><dd>{{ counts.external }}</dd></div>
-          <div><dt>関係</dt><dd>{{ counts.edges }}</dd></div>
-        </dl>
-      </template>
+  <header class="toolbar" :class="{ 'beside-sidebar': sidebarBeside }">
+    <div class="leading">
+      <button
+        v-if="!sidebarOpen"
+        type="button"
+        aria-label="サイドバーを表示"
+        class="capsule glass icon-only"
+        title="サイドバーを表示（⌃⌘S）"
+        @click="emit('showSidebar')"
+      >
+        <SymbolIcon name="sidebar" />
+      </button>
+      <button
+        ref="titleButton"
+        type="button"
+        aria-haspopup="dialog"
+        class="title"
+        :popovertarget="popoverId"
+        title="Project を切り替える"
+      >
+        <span class="title-text">
+          <span class="name">{{ title }}</span>
+          <span class="sub">{{ refText }}</span>
+        </span>
+        <SymbolIcon name="chevronDown" :size="14" />
+      </button>
     </div>
 
-    <div v-if="state.status === 'ready'" class="row secondary">
-      <div aria-label="関係の種類" class="legend" role="group">
-        <button
-          v-for="kind in edgeKinds"
-          :key="kind"
-          type="button"
-          class="kind"
-          :class="{ off: !kinds.has(kind) }"
-          :aria-pressed="kinds.has(kind)"
-          :title="edgeLabels[kind].hint"
-          @click="emit('toggleKind', kind)"
-        >
-          <svg aria-hidden="true" height="8" width="20">
-            <line x1="0" x2="20" y1="4" y2="4" :class="`k-${kind}`" />
-          </svg>
-          {{ edgeLabels[kind].label }}
-          <span class="n">{{ kindCounts[kind] }}</span>
+    <div class="trailing">
+      <div aria-label="表示倍率" class="capsule glass zoom" role="group">
+        <button type="button" aria-label="縮小" title="縮小（−）" @click="emit('zoomBy', 0.8)">
+          <SymbolIcon name="minus" />
+        </button>
+        <span class="zoom-value">{{ zoomLabel }}</span>
+        <button type="button" aria-label="拡大" title="拡大（+）" @click="emit('zoomBy', 1.25)">
+          <SymbolIcon name="plus" />
+        </button>
+        <span aria-hidden="true" class="divider" />
+        <button type="button" aria-label="全体を表示" title="全体を表示（F）" @click="emit('fit')">
+          <SymbolIcon name="fit" />
         </button>
       </div>
 
-      <div class="toggles">
-        <label><input v-model="showClosed" type="checkbox" />クローズ済み</label>
-        <label><input v-model="showExternal" type="checkbox" />Project外</label>
-        <label><input v-model="hideIsolated" type="checkbox" />関係ありのみ</label>
-      </div>
-
-      <label class="scale" title="横軸の密度">
-        時間軸
-        <input v-model.number="slider" max="1000" min="0" step="1" type="range" />
-        <span class="mono">{{ pxLabel }}</span>
-      </label>
-
-      <form class="search" @submit.prevent="emit('nextMatch', 1)">
+      <form class="capsule glass search" role="search" @submit.prevent="emit('nextMatch', 1)">
+        <SymbolIcon class="lens" name="search" :size="14" />
         <input
+          ref="search"
           v-model="query"
-          aria-label="タイトルか #番号 で検索"
+          aria-label="タイトルか #番号で検索"
           placeholder="検索"
           type="search"
+          @keydown.esc="onSearchEscape"
           @keydown.shift.enter.prevent="emit('nextMatch', -1)"
         />
-        <span v-if="matchCount !== null" class="mono match">{{ matchCount }}件</span>
+        <template v-if="query">
+          <span aria-live="polite" class="match">{{ matchLabel }}</span>
+          <button
+            type="button"
+            aria-label="前の一致"
+            title="前の一致（⇧Enter）"
+            :disabled="!matchCount"
+            @click="emit('nextMatch', -1)"
+            @keydown.esc="onSearchEscape"
+          >
+            <SymbolIcon name="chevronUp" :size="14" />
+          </button>
+          <button
+            type="button"
+            aria-label="次の一致"
+            title="次の一致（Enter）"
+            :disabled="!matchCount"
+            @click="emit('nextMatch', 1)"
+            @keydown.esc="onSearchEscape"
+          >
+            <SymbolIcon name="chevronDown" :size="14" />
+          </button>
+          <button
+            type="button"
+            aria-label="検索を消去"
+            class="clear"
+            @click="clearSearch"
+            @keydown.esc="onSearchEscape"
+          >
+            <svg aria-hidden="true" height="14" viewBox="0 0 16 16" width="14">
+              <circle cx="8" cy="8" r="7" />
+              <path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5" />
+            </svg>
+          </button>
+        </template>
       </form>
     </div>
 
-    <div v-if="progress !== null" class="progress" :style="{ transform: `scaleX(${progress})` }" />
+    <div
+      :id="popoverId"
+      ref="popover"
+      aria-label="Project"
+      class="popover glass"
+      popover="auto"
+      role="dialog"
+      @beforetoggle="onBeforeToggle"
+      @toggle="onToggle"
+    >
+      <div class="pop-head">
+        <p class="pop-title">{{ title }}</p>
+        <a
+          v-if="safeHref(url)"
+          class="pop-link"
+          :href="safeHref(url)"
+          rel="noopener noreferrer"
+          target="_blank"
+        >GitHub で開く<SymbolIcon name="arrowUpRight" :size="14" /></a>
+      </div>
+      <p class="pop-label">別の Project を開く</p>
+      <ProjectForm ref="form" v-model="input" :error="inputError" @submit="emit('submit')" />
+    </div>
   </header>
 </template>
 
 <style scoped>
 .toolbar {
-  position: relative;
-  display: grid;
-  border-bottom: 1px solid var(--line);
-  background: var(--chrome);
-  z-index: 40;
-}
-.row {
+  position: absolute;
+  top: calc(var(--gap) + var(--inset));
+  left: calc(var(--gap) + var(--inset));
+  right: calc(var(--gap) + var(--inset));
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px 24px;
-  min-width: 0;
-  padding: 0 16px;
+  justify-content: space-between;
+  gap: 12px;
+  height: var(--control-height);
+  pointer-events: none;
+  z-index: 30;
+  transition: left var(--enter) var(--ease);
 }
-.primary {
-  min-height: 56px;
+.toolbar.beside-sidebar {
+  left: calc(var(--gap) * 2 + var(--sidebar-width));
 }
-.secondary {
-  min-height: 44px;
-  padding-bottom: 8px;
-  gap: 8px 16px;
+.toolbar > * {
+  pointer-events: auto;
 }
-.brand {
+.leading,
+.trailing {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 20px;
+  min-width: 0;
 }
-.brand svg {
-  fill: var(--chrome);
-  stroke: var(--text);
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+.leading {
+  flex: 1 1 auto;
 }
-.load {
+.trailing {
+  flex: 0 1 auto;
+}
+.capsule {
   display: flex;
-  gap: 8px;
-  flex: 1 1 320px;
-  max-width: 520px;
-  min-width: 0;
+  align-items: center;
+  height: var(--control-height);
+  border-radius: calc(var(--control-height) / 2);
 }
-input[type="text"],
-input[type="search"] {
-  flex: 1;
-  min-width: 0;
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--raised);
-  transition: border-color var(--fast) var(--ease);
-}
-input[type="text"]:hover,
-input[type="search"]:hover {
-  border-color: var(--line-strong);
-}
-.load button {
-  flex: none;
-  height: 32px;
-  padding: 0 16px;
+button {
   border: 0;
-  border-radius: 8px;
-  background: var(--primary-fill);
-  color: var(--on-primary);
-  font-weight: 500;
+  background: none;
+  color: var(--label);
   cursor: pointer;
-  transition:
-    opacity var(--fast) var(--ease),
-    transform var(--fast) var(--ease);
 }
-.load button:active {
-  transform: scale(0.98);
+.icon-only {
+  justify-content: center;
+  width: var(--control-height);
+  flex: none;
+  color: var(--label-2);
 }
-.load button:disabled {
-  opacity: 0.6;
-  cursor: progress;
+.icon-only:hover {
+  color: var(--label);
 }
-.project-link {
-  max-width: 320px;
+.title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 10px 0 12px;
+  border-radius: calc(var(--control-height) / 2);
+  color: var(--label-2);
+  text-align: left;
+  transition: background-color var(--fast) var(--ease);
+}
+.title:hover,
+.title:focus-visible {
+  background: var(--fill);
+}
+.title-text {
+  display: grid;
+  min-width: 0;
+}
+.name {
   overflow: hidden;
-  color: var(--text);
-  font-weight: 500;
+  color: var(--label);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-decoration: underline;
-  text-decoration-color: var(--line-strong);
-  text-underline-offset: 4px;
-  transition: text-decoration-color var(--fast) var(--ease);
 }
-.project-link:hover {
-  text-decoration-color: currentColor;
+.sub {
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.counts {
-  display: flex;
-  gap: 16px;
-  margin: 0;
-  font-size: 12px;
+.zoom {
+  gap: 2px;
+  padding: 0 4px;
 }
-.counts div {
-  display: flex;
-  gap: 4px;
-}
-.counts dt {
-  color: var(--muted);
-}
-.counts dd {
-  margin: 0;
-  font-family: var(--font-mono);
-  color: var(--text-2);
-}
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.kind {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+.zoom button,
+.search button {
+  display: grid;
+  place-items: center;
+  width: 28px;
   height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--raised);
-  color: var(--text);
-  font-size: 12px;
-  cursor: pointer;
+  border-radius: 14px;
+  color: var(--label-2);
   transition:
-    opacity var(--fast) var(--ease),
-    background-color var(--fast) var(--ease);
+    background-color var(--fast) var(--ease),
+    color var(--fast) var(--ease);
 }
-.kind.off {
-  opacity: 0.48;
-  background: none;
+.zoom button:hover,
+.search button:hover:not(:disabled) {
+  background: var(--fill);
+  color: var(--label);
 }
-.kind .n {
-  font-family: var(--font-mono);
-  color: var(--muted);
+.search button:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
-.kind line {
-  stroke-width: 2;
-}
-.k-blocks {
-  stroke: var(--edge-blocks);
-}
-.k-parent {
-  stroke: var(--edge-parent);
-}
-.k-relates {
-  stroke: var(--edge-relates);
-  stroke-dasharray: 4 4;
-}
-.k-duplicate {
-  stroke: var(--edge-duplicate);
-  stroke-dasharray: 2 4;
-}
-.k-closes {
-  stroke: var(--edge-closes);
-}
-.k-base {
-  stroke: var(--edge-base);
-  stroke-dasharray: 8 4;
-}
-.k-stack {
-  stroke: var(--edge-stack);
-  stroke-width: 3;
-}
-.toggles {
-  display: flex;
-  gap: 16px;
-}
-.toggles label,
-.scale {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-2);
+.zoom-value {
+  min-width: 40px;
+  color: var(--label-2);
   font-size: 12px;
-  cursor: pointer;
+  text-align: center;
 }
-.toggles input {
-  margin: 0;
-  accent-color: var(--text);
-}
-.scale input {
-  width: 128px;
-  accent-color: var(--text);
-}
-.mono {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--muted);
+.divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--separator-strong);
 }
 .search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 1 240px;
+  gap: 2px;
+  width: 260px;
   min-width: 160px;
-  margin-left: auto;
+  padding: 0 4px 0 12px;
+  flex: 0 1 260px;
+}
+.lens {
+  color: var(--label-2);
 }
 .search input {
+  flex: 1;
+  min-width: 0;
   height: 28px;
+  padding: 0 4px 0 6px;
+  border: 0;
+  background: none;
+  outline: none;
+}
+.search input::-webkit-search-cancel-button {
+  appearance: none;
+}
+.search:focus-within {
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 0 0 2px var(--accent),
+    var(--glass-shadow);
 }
 .match {
   flex: none;
+  padding: 0 4px;
+  color: var(--label-2);
+  font-size: 11px;
+  white-space: nowrap;
 }
-.progress {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  background: var(--accent);
-  transform-origin: 0 0;
-  transition: transform 300ms var(--ease);
+.clear svg circle {
+  fill: var(--label-3);
+}
+.clear svg path {
+  fill: none;
+  stroke: var(--card);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: 360px;
+  padding: 14px;
+  border: 0;
+  border-radius: 16px;
+  color: var(--label);
+}
+.popover:popover-open {
+  display: grid;
+  gap: 12px;
+  animation: pop var(--fast) var(--ease);
+}
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+.pop-head {
+  display: grid;
+  gap: 4px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--separator);
+}
+.pop-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.pop-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-self: start;
+  color: var(--accent);
+  font-size: 12px;
+  text-decoration: none;
+}
+.pop-link:hover {
+  text-decoration: underline;
+}
+.pop-label {
+  margin: 0 0 -4px;
+  color: var(--label-2);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 14px;
 }
 @media (max-width: 720px) {
   .search {
-    flex-basis: 100%;
-    margin-left: 0;
+    width: auto;
+    min-width: 120px;
+  }
+  .zoom-value {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .popover:popover-open {
+    animation-name: appear;
   }
 }
 </style>

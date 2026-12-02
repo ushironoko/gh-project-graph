@@ -1,5 +1,5 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef, type Ref } from "vue";
-import { panBy, zoomAt, type Size, type Viewport } from "../view/viewport.ts";
+import { panBy, zoomAt, type Size, type Vec, type Viewport } from "../view/viewport.ts";
 
 const CLICK_SLOP = 4;
 
@@ -62,11 +62,12 @@ export const useViewport = (el: Ref<HTMLElement | null>) => {
     });
   };
 
-  const zoomBy = (factor: number) => {
-    viewport.value = zoomAt(viewport.value, factor, {
-      x: size.value.width / 2,
-      y: size.value.height / 2,
-    });
+  const zoomBy = (factor: number, anchor?: Vec) => {
+    viewport.value = zoomAt(
+      viewport.value,
+      factor,
+      anchor ?? { x: size.value.width / 2, y: size.value.height / 2 },
+    );
   };
 
   onMounted(() => {
